@@ -83,8 +83,8 @@ jobs:
                   applicationId = "com.example.lunaautoclick"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "1.4"
+                  versionCode = 6
+                  versionName = "1.5"
               }
 
               buildTypes {
@@ -163,7 +163,7 @@ jobs:
                       android:value="true" />
                   <meta-data
                       android:name="xposeddescription"
-                      android:value="汽水音乐自动点击（悬浮球开关、领取成功自动点×）：免费听、领取奖励、领取成功" />
+                      android:value="汽水音乐自动点击（悬浮球开关、领取成功精准点击右侧×）：免费听、领取奖励、领取成功" />
                   <meta-data
                       android:name="xposedminversion"
                       android:value="82" />
@@ -193,7 +193,7 @@ jobs:
               android:canPerformGestures="true"
               android:canRetrieveWindowContent="true"
               android:description="@string/accessibility_desc"
-              android:notificationTimeout="200"
+              android:notificationTimeout="150"
               android:packageNames="com.luna.music" />
           EOF
 
@@ -201,7 +201,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">LunaAutoClick</string>
-              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动点击免费听/领取奖励，以及领取成功旁边的关闭按钮</string>
+              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动点击免费听/领取奖励，以及领取成功胶囊右侧的×按钮</string>
           </resources>
           EOF
 
@@ -313,7 +313,6 @@ jobs:
               companion object {
                   private const val CHANNEL_ID = "luna_floating_channel"
                   private const val NOTIF_ID = 1001
-                  const val ACTION_REFRESH = "com.example.lunaautoclick.ACTION_REFRESH"
 
                   fun start(context: Context) {
                       if (!Settings.canDrawOverlays(context)) return
@@ -457,7 +456,6 @@ jobs:
                           }
                           MotionEvent.ACTION_UP -> {
                               if (!isDragging) {
-                                  // 短按切换启动/关闭状态
                                   val next = !ConfigProvider.isEnabled(this@FloatingControlService)
                                   ConfigProvider.setEnabled(this@FloatingControlService, next)
                                   updateButtonAppearance()
@@ -535,14 +533,14 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "LunaAutoClick 汽水音乐自动点击"
+                      text = "LunaAutoClick 汽水音乐自动点击 v1.5"
                       textSize = 20f
                       setTypeface(null, Typeface.BOLD)
                       setTextColor(Color.parseColor("#111111"))
                   }
 
                   val subTitle = TextView(this).apply {
-                      text = "目标包名：com.luna.music（仅前台生效）\n• 「免费听」「领取奖励」→ 直接点击\n• 「领取成功」→ 自动点击旁边的「×」关闭"
+                      text = "目标包名：com.luna.music（仅前台生效）\n• 「免费听」「领取奖励」→ 直接点击\n• 「领取成功 ✕」→ 自动精确定位右侧「✕」区域点击"
                       textSize = 14f
                       setTextColor(Color.parseColor("#555555"))
                       setPadding(0, 16, 0, 32)
@@ -621,7 +619,7 @@ jobs:
                   }
 
                   val tipView = TextView(this).apply {
-                      text = "使用说明：\n1. 授予「悬浮窗权限」后，桌面和汽水音乐界面上方会始终显示可拖动的悬浮按钮，即使划掉本软件界面也依然保留，随时点一下即可启动或暂停。\n2. 已启用 LSPosed 模块时自动优先注入运行；未 Root 设备开启无障碍服务即可。"
+                      text = "排查提示：\n1. 如果使用 Xposed 模式，更新安装后需在 LSPosed 中确认已勾选「汽水音乐」并强行停止重启一次汽水音乐（确保广告子进程也加载最新模块）。\n2. 如果使用无障碍模式，请确保上方「无障碍服务」显示为已开启，且悬浮按钮处于绿色「运行中」。"
                       textSize = 13f
                       setTextColor(Color.parseColor("#666666"))
                       setPadding(0, 32, 0, 0)
@@ -744,8 +742,8 @@ jobs:
                   private const val TARGET_PKG = "com.luna.music"
                   private val DIRECT_KEYWORDS = listOf("免费听", "领取奖励")
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
-                  private const val SCAN_INTERVAL_MS = 1500L
-                  private const val CLICK_COOLDOWN_MS = 3000L
+                  private const val SCAN_INTERVAL_MS = 1200L
+                  private const val CLICK_COOLDOWN_MS = 2500L
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -783,7 +781,8 @@ jobs:
                       }
                   } else {
                       if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                          pkg != "com.android.systemui"
+                          pkg != "com.android.systemui" &&
+                          pkg != packageName
                       ) {
                           isForeground = false
                           stopScan()
@@ -795,7 +794,7 @@ jobs:
                   if (isScanning) return
                   isScanning = true
                   mainHandler.removeCallbacks(scanRunnable)
-                  mainHandler.postDelayed(scanRunnable, 800L)
+                  mainHandler.postDelayed(scanRunnable, 600L)
               }
 
               private fun stopScan() {
@@ -828,27 +827,42 @@ jobs:
               }
 
               private fun processRootNode(root: AccessibilityNodeInfo): Boolean {
+                  // 1. 检测到“领取成功”（包括“领取成功 ✕”一体胶囊或旁边有独立“×”）
                   val successNode = findNodeWithKeyword(root, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successNode != null) {
                       val successRect = Rect()
                       successNode.getBoundsInScreen(successRect)
-                      successNode.recycle()
+                      val successText = (successNode.text?.toString() ?: "") + " " + (successNode.contentDescription?.toString() ?: "")
 
+                      // 情况A：先找有没有独立的邻近 × 按钮（距离小于 350px，避免误点左上角喇叭静音图标）
                       val closeBtn = findNearbyCloseButton(root, successRect)
                       if (closeBtn != null) {
                           val closeRect = Rect()
                           closeBtn.getBoundsInScreen(closeRect)
                           if (!closeRect.isEmpty && canClick(closeRect)) {
-                              Log.i(TAG, "无障碍检测到「领取成功」，点击旁边关闭按钮: $closeRect")
+                              Log.i(TAG, "无障碍检测到「领取成功」，点击旁边独立关闭按钮: $closeRect")
                               if (!clickNodeOrParent(closeBtn)) {
                                   dispatchTapGesture(closeRect.centerX().toFloat(), closeRect.centerY().toFloat())
                               }
                           }
                           closeBtn.recycle()
+                          successNode.recycle()
                           return true
                       }
+
+                      // 情况B：本身就是「领取成功 ✕」一体化胶囊（如截图右上角），直接点击胶囊右侧 ✕ 位置
+                      if (!successRect.isEmpty && canClick(successRect)) {
+                          val tapX = (successRect.right - (successRect.height() * 0.55f))
+                              .coerceAtLeast(successRect.centerX().toFloat())
+                          val tapY = successRect.centerY().toFloat()
+                          Log.i(TAG, "无障碍检测到一体化胶囊 [$successText]，点击右侧×坐标: ($tapX, $tapY)")
+                          dispatchTapGesture(tapX, tapY)
+                      }
+                      successNode.recycle()
+                      return true
                   }
 
+                  // 2. 匹配“免费听”、“领取奖励”并直接点击
                   val directNode = findNodeWithKeyword(root, DIRECT_KEYWORDS)
                   if (directNode != null) {
                       val rect = Rect()
@@ -918,7 +932,7 @@ jobs:
                           desc in listOf("×", "✕", "X", "x")
                       val isCloseId = viewId.contains("close") || viewId.contains("dismiss") || viewId.contains("cancel")
                       val isSmallIcon = (className.contains("ImageView") || className.contains("ImageButton")) &&
-                          node.isClickable && rect.width() in 20..160 && rect.height() in 20..160
+                          node.isClickable && rect.width() in 16..140 && rect.height() in 16..140
 
                       val isSameAsAnchor = rect == anchorRect
                       if (!isSameAsAnchor && (isCloseText || isCloseId || isSmallIcon)) {
@@ -926,7 +940,8 @@ jobs:
                               (rect.centerX() - anchorRect.centerX()).toDouble(),
                               (rect.centerY() - anchorRect.centerY()).toDouble()
                           )
-                          if (dist < 800.0) {
+                          // 限制在 350px 以内，防止跨屏幕误点左上角喇叭静音图标
+                          if (dist < 350.0) {
                               out.add(AccessibilityNodeInfo.obtain(node) to dist)
                           }
                       }
@@ -960,7 +975,7 @@ jobs:
               private fun dispatchTapGesture(x: Float, y: Float) {
                   if (x <= 0f || y <= 0f) return
                   val path = Path().apply { moveTo(x, y) }
-                  val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+                  val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
                   val gesture = GestureDescription.Builder().addStroke(stroke).build()
                   dispatchGesture(gesture, null, null)
               }
@@ -1021,8 +1036,8 @@ jobs:
                   private val CONFIG_URI: Uri = Uri.parse("content://$SELF_PKG.config/state")
                   private val DIRECT_KEYWORDS = listOf("免费听", "领取奖励")
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
-                  private const val SCAN_INTERVAL_MS = 1500L
-                  private const val CLICK_COOLDOWN_MS = 3000L
+                  private const val SCAN_INTERVAL_MS = 1200L
+                  private const val CLICK_COOLDOWN_MS = 2500L
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -1056,7 +1071,7 @@ jobs:
 
                   if (lpparam.packageName != TARGET_PKG) return
 
-                  XposedBridge.log("LunaAutoClick: 已通过 Xposed 注入 $TARGET_PKG")
+                  XposedBridge.log("LunaAutoClick: 已注入进程 [${lpparam.processName}]")
 
                   XposedHelpers.findAndHookMethod(
                       Activity::class.java,
@@ -1121,7 +1136,7 @@ jobs:
                   if (isScanning) return
                   isScanning = true
                   mainHandler.removeCallbacks(scanRunnable)
-                  mainHandler.postDelayed(scanRunnable, 1000L)
+                  mainHandler.postDelayed(scanRunnable, 600L)
               }
 
               private fun stopScan() {
@@ -1149,28 +1164,43 @@ jobs:
               }
 
               private fun processRootView(rootView: View): Boolean {
+                  // 1. 检测到“领取成功”（包括“领取成功 ✕”一体胶囊或旁边有独立“×”）
                   val successView = findViewWithKeyword(rootView, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successView != null) {
                       val anchorRect = Rect()
                       successView.getGlobalVisibleRect(anchorRect)
+
+                      // 情况A：附近 350px 内有独立的 × 按钮
                       val closeView = findNearbyCloseView(rootView, successView, anchorRect)
                       if (closeView != null) {
                           val target = findClickableParent(closeView) ?: closeView
                           if (canClick(target)) {
-                              XposedBridge.log("LunaAutoClick: 检测到「领取成功」，点击旁边关闭按钮")
-                              performRealClick(target)
+                              XposedBridge.log("LunaAutoClick: 检测到「领取成功」，点击旁边独立关闭按钮")
+                              performRealClick(target, null)
                               return true
                           }
                       }
+
+                      // 情况B：一体化胶囊「领取成功 ✕」，直接点击胶囊右侧 ✕ 区域
+                      val clickableCapsule = findClickableParent(successView) ?: successView
+                      if (canClick(clickableCapsule)) {
+                          val offsetX = (clickableCapsule.width - clickableCapsule.height * 0.55f)
+                              .coerceAtLeast(clickableCapsule.width / 2f)
+                          val offsetY = clickableCapsule.height / 2f
+                          XposedBridge.log("LunaAutoClick: 检测到一体化胶囊「领取成功 ✕」，点击右侧×区域 ($offsetX, $offsetY)")
+                          performRealClick(clickableCapsule, Pair(offsetX, offsetY))
+                          return true
+                      }
                   }
 
+                  // 2. 匹配“免费听”、“领取奖励”直接点击
                   val directView = findViewWithKeyword(rootView, DIRECT_KEYWORDS)
                   if (directView != null) {
                       val clickableTarget = findClickableParent(directView)
                       if (clickableTarget != null && canClick(clickableTarget)) {
                           val label = (directView as? TextView)?.text ?: ""
                           XposedBridge.log("LunaAutoClick: 匹配关键词 [$label]，执行点击")
-                          performRealClick(clickableTarget)
+                          performRealClick(clickableTarget, null)
                           return true
                       }
                   }
@@ -1232,14 +1262,14 @@ jobs:
                           val isCloseId = idName.contains("close") || idName.contains("dismiss") || idName.contains("cancel")
                           val isSmallIcon = view is ImageView &&
                               (view.isClickable || (view.parent as? View)?.isClickable == true) &&
-                              rect.width() in 20..160 && rect.height() in 20..160
+                              rect.width() in 16..140 && rect.height() in 16..140
 
                           if (isCloseText || isCloseId || isSmallIcon) {
                               val dist = hypot(
                                   (rect.centerX() - anchorRect.centerX()).toDouble(),
                                   (rect.centerY() - anchorRect.centerY()).toDouble()
                               )
-                              if (dist < 800.0) {
+                              if (dist < 350.0) {
                                   out.add(view to dist)
                               }
                           }
@@ -1280,20 +1310,21 @@ jobs:
                   return true
               }
 
-              private fun performRealClick(view: View) {
-                  if (!view.performClick()) {
-                      val downTime = SystemClock.uptimeMillis()
-                      val x = view.width / 2f
-                      val y = view.height / 2f
+              private fun performRealClick(view: View, customXY: Pair<Float, Float>?) {
+                  val downTime = SystemClock.uptimeMillis()
+                  val x = customXY?.first ?: (view.width / 2f)
+                  val y = customXY?.second ?: (view.height / 2f)
 
-                      val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-                      val upEvent = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, x, y, 0)
+                  // 先派发精准坐标触摸事件（兼容区分左侧文字和右侧×区域的自定义控件）
+                  val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+                  val upEvent = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, x, y, 0)
+                  val handledDown = view.dispatchTouchEvent(downEvent)
+                  val handledUp = view.dispatchTouchEvent(upEvent)
+                  downEvent.recycle()
+                  upEvent.recycle()
 
-                      view.dispatchTouchEvent(downEvent)
-                      view.dispatchTouchEvent(upEvent)
-
-                      downEvent.recycle()
-                      upEvent.recycle()
+                  if (!handledDown && !handledUp) {
+                      view.performClick()
                   }
               }
           }
