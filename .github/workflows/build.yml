@@ -25,6 +25,7 @@ jobs:
           mkdir -p gradle/wrapper
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/assets
           mkdir -p app/src/main/java/com/example/lunaautoclick
 
           cat << 'EOF' > settings.gradle.kts
@@ -40,6 +41,7 @@ jobs:
               repositories {
                   google()
                   mavenCentral()
+                  maven { url = uri("https://api.xposed.info/") }
               }
           }
           rootProject.name = "LunaAutoClick"
@@ -81,8 +83,8 @@ jobs:
                   applicationId = "com.example.lunaautoclick"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 13
-                  versionName = "2.2"
+                  versionCode = 9
+                  versionName = "1.8"
               }
 
               buildTypes {
@@ -102,6 +104,10 @@ jobs:
               kotlinOptions {
                   jvmTarget = "17"
               }
+          }
+
+          dependencies {
+              compileOnly("de.robv.android.xposed:api:82")
           }
           EOF
 
@@ -131,6 +137,11 @@ jobs:
                       </intent-filter>
                   </activity>
 
+                  <provider
+                      android:name=".ConfigProvider"
+                      android:authorities="com.example.lunaautoclick.config"
+                      android:exported="true" />
+
                   <service
                       android:name=".FloatingControlService"
                       android:exported="false"
@@ -152,21 +163,43 @@ jobs:
                           android:name="android.accessibilityservice"
                           android:resource="@xml/accessibility_service_config" />
                   </service>
+
+                  <meta-data
+                      android:name="xposedmodule"
+                      android:value="true" />
+                  <meta-data
+                      android:name="xposeddescription"
+                      android:value="汽水音乐自动点击（悬浮球开关+状态机闭环）：免费听/领 -> 领取成功(1143,214) -> (1151,1530)循环" />
+                  <meta-data
+                      android:name="xposedminversion"
+                      android:value="82" />
+                  <meta-data
+                      android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
               </application>
 
           </manifest>
           EOF
 
+          cat << 'EOF' > app/src/main/res/values/arrays.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.luna.music</item>
+              </string-array>
+          </resources>
+          EOF
+
           cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews"
+              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"
               android:canPerformGestures="true"
               android:canRetrieveWindowContent="true"
               android:description="@string/accessibility_desc"
-              android:notificationTimeout="100"
+              android:notificationTimeout="150"
               android:packageNames="com.luna.music" />
           EOF
 
@@ -174,43 +207,86 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">LunaAutoClick</string>
-              <string name="accessibility_desc">汽水音乐（com.luna.music）纯无障碍自动点击服务</string>
+              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动识别节点并在「领取成功」关闭 (1143,214) 后自动点击 (1151,1530) 开启下一轮</string>
           </resources>
           EOF
 
-          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/AppPrefs.kt
+          echo "com.example.lunaautoclick.HookEntry" > app/src/main/assets/xposed_init
+
+          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/ConfigProvider.kt
           package com.example.lunaautoclick
 
+          import android.content.ContentProvider
+          import android.content.ContentValues
           import android.content.Context
+          import android.database.Cursor
+          import android.database.MatrixCursor
+          import android.net.Uri
 
-          object AppPrefs {
-              private const val PREF_NAME = "luna_auto_click_prefs"
-              private const val KEY_ENABLED = "is_running_enabled"
-              private const val KEY_FLOATING = "is_floating_shown"
+          class ConfigProvider : ContentProvider() {
 
-              fun isEnabled(context: Context): Boolean {
-                  return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                      .getBoolean(KEY_ENABLED, true)
+              companion object {
+                  const val AUTHORITY = "com.example.lunaautoclick.config"
+                  val CONTENT_URI: Uri = Uri.parse("content://$AUTHORITY/state")
+                  private const val PREF_NAME = "luna_auto_click_prefs"
+                  private const val KEY_ENABLED = "is_running_enabled"
+                  private const val KEY_FLOATING = "is_floating_shown"
+
+                  fun isEnabled(context: Context): Boolean {
+                      return try {
+                          context.contentResolver.query(CONTENT_URI, null, null, null, null)?.use { cursor ->
+                              if (cursor.moveToFirst()) {
+                                  return cursor.getInt(0) == 1
+                              }
+                          }
+                          context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                              .getBoolean(KEY_ENABLED, true)
+                      } catch (_: Throwable) {
+                          true
+                      }
+                  }
+
+                  fun setEnabled(context: Context, enabled: Boolean) {
+                      context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(KEY_ENABLED, enabled)
+                          .apply()
+                  }
+
+                  fun isFloatingWanted(context: Context): Boolean {
+                      return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                          .getBoolean(KEY_FLOATING, true)
+                  }
+
+                  fun setFloatingWanted(context: Context, wanted: Boolean) {
+                      context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                          .edit()
+                          .putBoolean(KEY_FLOATING, wanted)
+                          .apply()
+                  }
               }
 
-              fun setEnabled(context: Context, enabled: Boolean) {
-                  context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                      .edit()
-                      .putBoolean(KEY_ENABLED, enabled)
-                      .apply()
+              override fun onCreate(): Boolean = true
+
+              override fun query(
+                  uri: Uri,
+                  projection: Array<out String>?,
+                  selection: String?,
+                  selectionArgs: Array<out String>?,
+                  sortOrder: String?
+              ): Cursor {
+                  val ctx = context ?: return MatrixCursor(arrayOf("enabled"))
+                  val prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                  val enabled = prefs.getBoolean(KEY_ENABLED, true)
+                  val cursor = MatrixCursor(arrayOf("enabled"))
+                  cursor.addRow(arrayOf(if (enabled) 1 else 0))
+                  return cursor
               }
 
-              fun isFloatingWanted(context: Context): Boolean {
-                  return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                      .getBoolean(KEY_FLOATING, true)
-              }
-
-              fun setFloatingWanted(context: Context, wanted: Boolean) {
-                  context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                      .edit()
-                      .putBoolean(KEY_FLOATING, wanted)
-                      .apply()
-              }
+              override fun getType(uri: Uri): String = "vnd.android.cursor.item/vnd.$AUTHORITY.state"
+              override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+              override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+              override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
           }
           EOF
 
@@ -418,8 +494,8 @@ jobs:
                           }
                           MotionEvent.ACTION_UP -> {
                               if (!isDragging) {
-                                  val next = !AppPrefs.isEnabled(this@FloatingControlService)
-                                  AppPrefs.setEnabled(this@FloatingControlService, next)
+                                  val next = !ConfigProvider.isEnabled(this@FloatingControlService)
+                                  ConfigProvider.setEnabled(this@FloatingControlService, next)
                                   updateButtonAppearance()
                               }
                               true
@@ -431,7 +507,7 @@ jobs:
 
               private fun updateButtonAppearance() {
                   val tv = floatView ?: return
-                  val running = AppPrefs.isEnabled(this)
+                  val running = ConfigProvider.isEnabled(this)
                   val bg = GradientDrawable().apply {
                       cornerRadius = 60f
                       setColor(if (running) Color.parseColor("#E61B873F") else Color.parseColor("#E6D93025"))
@@ -479,6 +555,7 @@ jobs:
               private lateinit var btnToggleRun: Button
               private lateinit var btnToggleFloat: Button
               private lateinit var overlayStatusView: TextView
+              private lateinit var xposedStatusView: TextView
               private lateinit var a11yStatusView: TextView
 
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -494,14 +571,14 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "LunaAutoClick 纯无障碍版 v2.2"
+                      text = "LunaAutoClick 汽水音乐自动点击 v1.8"
                       textSize = 20f
                       setTypeface(null, Typeface.BOLD)
                       setTextColor(Color.parseColor("#111111"))
                   }
 
                   val subTitle = TextView(this).apply {
-                      text = "纯无障碍模式（仅 com.luna.music 前台生效）：\n1. 识别「去看视频」-> 不点文字，直接点击 (1151, 1530)\n2. 识别「免费听 / 免费领 / 领取奖励」-> 自动点击\n3. 识别「领取成功」-> 点击 (1143, 214) 退出后直接点击 (1151, 1530)"
+                      text = "闭环流程（仅 com.luna.music 前台生效）：\n1. 识别文字：免费听、免费领、领取奖励\n2. 识别「领取成功」-> 点击 (1143, 214) 退出\n3. 退出后延迟 2s 自动点击 (1151, 1530) -> 开启下一轮"
                       textSize = 14f
                       setTextColor(Color.parseColor("#555555"))
                       setPadding(0, 16, 0, 32)
@@ -519,9 +596,9 @@ jobs:
                       setAllCaps(false)
                       setPadding(0, 26, 0, 26)
                       setOnClickListener {
-                          val nextState = !AppPrefs.isEnabled(this@MainActivity)
-                          AppPrefs.setEnabled(this@MainActivity, nextState)
-                          if (Settings.canDrawOverlays(this@MainActivity) && AppPrefs.isFloatingWanted(this@MainActivity)) {
+                          val nextState = !ConfigProvider.isEnabled(this@MainActivity)
+                          ConfigProvider.setEnabled(this@MainActivity, nextState)
+                          if (Settings.canDrawOverlays(this@MainActivity) && ConfigProvider.isFloatingWanted(this@MainActivity)) {
                               FloatingControlService.start(this@MainActivity)
                           }
                           refreshStatus()
@@ -546,8 +623,8 @@ jobs:
                               )
                               startActivity(intent)
                           } else {
-                              val nextFloat = !AppPrefs.isFloatingWanted(this@MainActivity)
-                              AppPrefs.setFloatingWanted(this@MainActivity, nextFloat)
+                              val nextFloat = !ConfigProvider.isFloatingWanted(this@MainActivity)
+                              ConfigProvider.setFloatingWanted(this@MainActivity, nextFloat)
                               if (nextFloat) {
                                   FloatingControlService.start(this@MainActivity)
                               } else {
@@ -558,25 +635,29 @@ jobs:
                       }
                   }
 
+                  xposedStatusView = TextView(this).apply {
+                      textSize = 14f
+                      setPadding(36, 28, 36, 28)
+                      setBackgroundColor(Color.WHITE)
+                  }
+
                   a11yStatusView = TextView(this).apply {
-                      textSize = 15f
-                      setTypeface(null, Typeface.BOLD)
-                      setPadding(36, 30, 36, 30)
+                      textSize = 14f
+                      setPadding(36, 28, 36, 28)
                       setBackgroundColor(Color.WHITE)
                   }
 
                   val btnOpenA11y = Button(this).apply {
-                      text = "前往开启无障碍服务"
-                      textSize = 16f
+                      text = "前往开启无障碍服务（免 Root 模式）"
+                      textSize = 15f
                       setAllCaps(false)
-                      setPadding(0, 26, 0, 26)
                       setOnClickListener {
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       }
                   }
 
                   val tipView = TextView(this).apply {
-                      text = "提示：安装新版后，需到系统设置 -> 无障碍里重新开启一次「汽水音乐自动点击」。"
+                      text = "触发说明：(1151, 1530) 仅在「领取成功」退出后自动触发一次，不会在普通页面乱点。"
                       textSize = 13f
                       setTextColor(Color.parseColor("#666666"))
                       setPadding(0, 32, 0, 0)
@@ -591,7 +672,10 @@ jobs:
                   root.addView(overlayStatusView)
                   root.addView(btnToggleFloat)
                   root.addView(TextView(this).apply { height = 24 })
+                  root.addView(xposedStatusView)
+                  root.addView(TextView(this).apply { height = 14 })
                   root.addView(a11yStatusView)
+                  root.addView(TextView(this).apply { height = 28 })
                   root.addView(btnOpenA11y)
                   root.addView(tipView)
 
@@ -601,26 +685,27 @@ jobs:
 
               override fun onResume() {
                   super.onResume()
-                  if (Settings.canDrawOverlays(this) && AppPrefs.isFloatingWanted(this)) {
+                  if (Settings.canDrawOverlays(this) && ConfigProvider.isFloatingWanted(this)) {
                       FloatingControlService.start(this)
                   }
                   refreshStatus()
               }
 
               private fun refreshStatus() {
-                  val isRunning = AppPrefs.isEnabled(this)
+                  val isRunning = ConfigProvider.isEnabled(this)
                   val hasOverlay = Settings.canDrawOverlays(this)
-                  val floatWanted = AppPrefs.isFloatingWanted(this)
+                  val floatWanted = ConfigProvider.isFloatingWanted(this)
+                  val xposedActive = isXposedActive()
                   val a11yActive = isAccessibilityEnabled()
 
                   if (isRunning) {
-                      runStatusView.text = "自动点击开关：运行中"
+                      runStatusView.text = "当前运行状态：运行中"
                       runStatusView.setTextColor(Color.parseColor("#1B873F"))
-                      btnToggleRun.text = "点击暂停自动运行"
+                      btnToggleRun.text = "点击关闭自动运行"
                       btnToggleRun.setBackgroundColor(Color.parseColor("#D93025"))
                       btnToggleRun.setTextColor(Color.WHITE)
                   } else {
-                      runStatusView.text = "自动点击开关：已暂停"
+                      runStatusView.text = "当前运行状态：已暂停关闭"
                       runStatusView.setTextColor(Color.parseColor("#C93B2B"))
                       btnToggleRun.text = "点击启动自动运行"
                       btnToggleRun.setBackgroundColor(Color.parseColor("#1B873F"))
@@ -630,7 +715,7 @@ jobs:
                   if (!hasOverlay) {
                       overlayStatusView.text = "全局悬浮按钮：未授予悬浮窗权限"
                       overlayStatusView.setTextColor(Color.parseColor("#C93B2B"))
-                      btnToggleFloat.text = "授予悬浮窗权限"
+                      btnToggleFloat.text = "点击授予悬浮窗权限（关闭软件也能显示按钮）"
                   } else if (floatWanted) {
                       overlayStatusView.text = "全局悬浮按钮：已开启（可拖动，短按切换启停）"
                       overlayStatusView.setTextColor(Color.parseColor("#1B873F"))
@@ -641,14 +726,26 @@ jobs:
                       btnToggleFloat.text = "显示全局悬浮按钮"
                   }
 
-                  if (a11yActive) {
-                      a11yStatusView.text = "无障碍服务：已开启（就绪）"
-                      a11yStatusView.setTextColor(Color.parseColor("#1B873F"))
+                  xposedStatusView.text = if (xposedActive) {
+                      "Xposed 模块：已激活（优先使用 Hook 注入）"
                   } else {
-                      a11yStatusView.text = "无障碍服务：未开启（必须开启才能工作）"
-                      a11yStatusView.setTextColor(Color.parseColor("#C93B2B"))
+                      "Xposed 模块：未激活（如已 Root 请在 LSPosed 勾选）"
                   }
+                  xposedStatusView.setTextColor(
+                      if (xposedActive) Color.parseColor("#1B873F") else Color.parseColor("#666666")
+                  )
+
+                  a11yStatusView.text = if (a11yActive) {
+                      "无障碍服务：已开启" + if (xposedActive) "（Xposed 已接管，自动待命）" else "（就绪）"
+                  } else {
+                      "无障碍服务：未开启"
+                  }
+                  a11yStatusView.setTextColor(
+                      if (a11yActive) Color.parseColor("#1B873F") else Color.parseColor("#C93B2B")
+                  )
               }
+
+              private fun isXposedActive(): Boolean = false
 
               private fun isAccessibilityEnabled(): Boolean {
                   val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
@@ -666,12 +763,15 @@ jobs:
 
           import android.accessibilityservice.AccessibilityService
           import android.accessibilityservice.GestureDescription
+          import android.content.Context
           import android.graphics.Path
+          import android.graphics.Point
           import android.graphics.Rect
           import android.os.Handler
           import android.os.Looper
           import android.os.SystemClock
           import android.util.Log
+          import android.view.WindowManager
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
           import kotlin.math.hypot
@@ -683,11 +783,12 @@ jobs:
                   private const val TARGET_PKG = "com.luna.music"
                   private val DIRECT_KEYWORDS = listOf("免费听", "免费领", "领取奖励")
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
-                  private const val POINTER_TRIGGER_KEYWORD = "去看视频"
-                  private const val SCAN_INTERVAL_MS = 850L
-                  private const val CLICK_COOLDOWN_MS = 2000L
-                  private const val NEXT_STEP_DELAY_MS = 1100L
+                  private const val SCAN_INTERVAL_MS = 1000L
+                  private const val CLICK_COOLDOWN_MS = 2200L
+                  private const val NEXT_STEP_DELAY_MS = 2000L
 
+                  private const val BASE_WIDTH = 1264f
+                  private const val BASE_HEIGHT = 2780f
                   private const val COORD_CLOSE_X = 1143f
                   private const val COORD_CLOSE_Y = 214f
                   private const val COORD_NEXT_X = 1151f
@@ -695,16 +796,16 @@ jobs:
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
+              private var isForeground = false
               private var isScanning = false
               private val clickedBoundsHistory = HashMap<String, Long>()
               private var lastCloseCoordClickTime = 0L
-              private var lastNextCoordClickTime = 0L
               private var pendingNextRoundClick = false
 
               private val scanRunnable = object : Runnable {
                   override fun run() {
-                      if (!isScanning) return
-                      if (!AppPrefs.isEnabled(this@AutoClickAccessibilityService)) {
+                      if (!isScanning || !isForeground) return
+                      if (!ConfigProvider.isEnabled(this@AutoClickAccessibilityService)) {
                           mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
                           return
                       }
@@ -719,14 +820,24 @@ jobs:
 
               override fun onServiceConnected() {
                   super.onServiceConnected()
-                  startScan()
-                  Log.i(TAG, "纯无障碍服务已连接并启动")
+                  Log.i(TAG, "无障碍服务已连接")
               }
 
               override fun onAccessibilityEvent(event: AccessibilityEvent?) {
                   val pkg = event?.packageName?.toString() ?: return
                   if (pkg == TARGET_PKG) {
-                      startScan()
+                      if (!isForeground) {
+                          isForeground = true
+                          startScan()
+                      }
+                  } else {
+                      if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                          pkg != "com.android.systemui" &&
+                          pkg != packageName
+                      ) {
+                          isForeground = false
+                          stopScan()
+                      }
                   }
               }
 
@@ -734,7 +845,7 @@ jobs:
                   if (isScanning) return
                   isScanning = true
                   mainHandler.removeCallbacks(scanRunnable)
-                  mainHandler.postDelayed(scanRunnable, 300L)
+                  mainHandler.postDelayed(scanRunnable, 500L)
               }
 
               private fun stopScan() {
@@ -768,12 +879,17 @@ jobs:
                   }
               }
 
-              private fun tapNextCoord(reason: String) {
-                  val now = SystemClock.uptimeMillis()
-                  if (now - lastNextCoordClickTime < CLICK_COOLDOWN_MS) return
-                  lastNextCoordClickTime = now
-                  Log.i(TAG, "$reason -> 点击坐标: ($COORD_NEXT_X, $COORD_NEXT_Y)")
-                  dispatchTapGesture(COORD_NEXT_X, COORD_NEXT_Y)
+              private fun scaleCoordinate(rawX: Float, rawY: Float): Pair<Float, Float> {
+                  val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val size = Point()
+                  @Suppress("DEPRECATION")
+                  wm.defaultDisplay.getRealSize(size)
+                  val w = if (size.x > 0) size.x.toFloat() else BASE_WIDTH
+                  val h = if (size.y > 0) size.y.toFloat() else BASE_HEIGHT
+                  if (w in 1200f..1300f && h in 2700f..2860f) {
+                      return rawX to rawY
+                  }
+                  return (rawX / BASE_WIDTH * w) to (rawY / BASE_HEIGHT * h)
               }
 
               private fun scheduleNextRoundTapAfterClose() {
@@ -781,13 +897,14 @@ jobs:
                   pendingNextRoundClick = true
                   mainHandler.postDelayed({
                       pendingNextRoundClick = false
-                      if (!AppPrefs.isEnabled(this)) return@postDelayed
-                      tapNextCoord("第2步「领取成功」退出完成")
+                      if (!isForeground || !ConfigProvider.isEnabled(this)) return@postDelayed
+                      val (nx, ny) = scaleCoordinate(COORD_NEXT_X, COORD_NEXT_Y)
+                      Log.i(TAG, "退出领取成功页，点击下一轮入口坐标: ($nx, $ny)")
+                      dispatchTapGesture(nx, ny)
                   }, NEXT_STEP_DELAY_MS)
               }
 
               private fun processRootNode(root: AccessibilityNodeInfo): Boolean {
-                  // 1. 检测到「领取成功」，点击关闭/退出坐标 (1143, 214)，并串联点击 (1151, 1530)
                   val successNode = findNodeWithKeyword(root, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successNode != null) {
                       val successRect = Rect()
@@ -799,7 +916,7 @@ jobs:
                           val closeRect = Rect()
                           closeBtn.getBoundsInScreen(closeRect)
                           if (!closeRect.isEmpty && canClick(closeRect)) {
-                              Log.i(TAG, "检测到「领取成功」，点击旁边独立关闭按钮: $closeRect")
+                              Log.i(TAG, "无障碍检测到「领取成功」，点击旁边独立关闭按钮: $closeRect")
                               if (!clickNodeOrParent(closeBtn)) {
                                   dispatchTapGesture(closeRect.centerX().toFloat(), closeRect.centerY().toFloat())
                               }
@@ -812,28 +929,20 @@ jobs:
                       val now = SystemClock.uptimeMillis()
                       if (now - lastCloseCoordClickTime >= CLICK_COOLDOWN_MS) {
                           lastCloseCoordClickTime = now
-                          Log.i(TAG, "检测到「领取成功」，点击精确×坐标: ($COORD_CLOSE_X, $COORD_CLOSE_Y)")
-                          dispatchTapGesture(COORD_CLOSE_X, COORD_CLOSE_Y)
+                          val (cx, cy) = scaleCoordinate(COORD_CLOSE_X, COORD_CLOSE_Y)
+                          Log.i(TAG, "无障碍检测到「领取成功」，直接点击精确×坐标: ($cx, $cy)")
+                          dispatchTapGesture(cx, cy)
                           scheduleNextRoundTapAfterClose()
                       }
                       return true
                   }
 
-                  // 2. 读取到「去看视频」关键词：不点文字本身，直接点击 (1151, 1530)
-                  val watchVideoNode = findNodeWithKeyword(root, listOf(POINTER_TRIGGER_KEYWORD))
-                  if (watchVideoNode != null) {
-                      watchVideoNode.recycle()
-                      tapNextCoord("识别到「去看视频」关键词")
-                      return true
-                  }
-
-                  // 3. 常规关键词（「免费听」「免费领」「领取奖励」）
                   val directNode = findNodeWithKeyword(root, DIRECT_KEYWORDS)
                   if (directNode != null) {
                       val rect = Rect()
                       directNode.getBoundsInScreen(rect)
                       if (!rect.isEmpty && canClick(rect)) {
-                          Log.i(TAG, "匹配关键词 [${directNode.text}]，执行点击: $rect")
+                          Log.i(TAG, "无障碍匹配关键词 [${directNode.text}]，执行点击: $rect")
                           if (!clickNodeOrParent(directNode)) {
                               dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
                           }
@@ -846,7 +955,7 @@ jobs:
               }
 
               private fun findNodeWithKeyword(node: AccessibilityNodeInfo?, keywords: List<String>): AccessibilityNodeInfo? {
-                  if (node == null) return null
+                  if (node == null || !node.isVisibleToUser) return null
                   val text = node.text?.toString()?.trim() ?: ""
                   val desc = node.contentDescription?.toString()?.trim() ?: ""
                   val combined = "$text $desc"
@@ -882,7 +991,7 @@ jobs:
                   anchorRect: Rect,
                   out: MutableList<Pair<AccessibilityNodeInfo, Double>>
               ) {
-                  if (node == null) return
+                  if (node == null || !node.isVisibleToUser) return
 
                   val rect = Rect()
                   node.getBoundsInScreen(rect)
@@ -963,6 +1072,387 @@ jobs:
               override fun onDestroy() {
                   stopScan()
                   super.onDestroy()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/HookEntry.kt
+          package com.example.lunaautoclick
+
+          import android.accessibilityservice.AccessibilityService
+          import android.app.Activity
+          import android.content.Context
+          import android.graphics.Point
+          import android.graphics.Rect
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.widget.ImageView
+          import android.widget.TextView
+          import de.robv.android.xposed.IXposedHookLoadPackage
+          import de.robv.android.xposed.XC_MethodHook
+          import de.robv.android.xposed.XC_MethodReplacement
+          import de.robv.android.xposed.XposedBridge
+          import de.robv.android.xposed.XposedHelpers
+          import de.robv.android.xposed.callbacks.XC_LoadPackage
+          import java.lang.ref.WeakReference
+          import kotlin.math.hypot
+
+          class HookEntry : IXposedHookLoadPackage {
+
+              companion object {
+                  private const val SELF_PKG = "com.example.lunaautoclick"
+                  private const val TARGET_PKG = "com.luna.music"
+                  private val CONFIG_URI: Uri = Uri.parse("content://$SELF_PKG.config/state")
+                  private val DIRECT_KEYWORDS = listOf("免费听", "免费领", "领取奖励")
+                  private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
+                  private const val SCAN_INTERVAL_MS = 1000L
+                  private const val CLICK_COOLDOWN_MS = 2200L
+                  private const val NEXT_STEP_DELAY_MS = 2000L
+
+                  private const val BASE_WIDTH = 1264f
+                  private const val BASE_HEIGHT = 2780f
+                  private const val COORD_CLOSE_X = 1143f
+                  private const val COORD_CLOSE_Y = 214f
+                  private const val COORD_NEXT_X = 1151f
+                  private const val COORD_NEXT_Y = 1530f
+              }
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var currentActivityRef: WeakReference<Activity>? = null
+              private var isScanning = false
+              private val clickedHistory = HashMap<Int, Long>()
+              private var lastCloseCoordClickTime = 0L
+              private var pendingNextRoundClick = false
+              private var lastSwitchCheckTime = 0L
+              private var cachedSwitchEnabled = true
+
+              override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+                  if (lpparam.packageName == SELF_PKG) {
+                      XposedHelpers.findAndHookMethod(
+                          "$SELF_PKG.MainActivity",
+                          lpparam.classLoader,
+                          "isXposedActive",
+                          XC_MethodReplacement.returnConstant(true)
+                      )
+                      XposedHelpers.findAndHookMethod(
+                          "$SELF_PKG.AutoClickAccessibilityService",
+                          lpparam.classLoader,
+                          "onServiceConnected",
+                          object : XC_MethodHook() {
+                              override fun afterHookedMethod(param: MethodHookParam) {
+                                  XposedBridge.log("LunaAutoClick: 检测到 Xposed 已激活，自动关闭冗余的无障碍服务")
+                                  (param.thisObject as? AccessibilityService)?.disableSelf()
+                              }
+                          }
+                      )
+                      return
+                  }
+
+                  if (lpparam.packageName != TARGET_PKG) return
+
+                  XposedBridge.log("LunaAutoClick: 已注入进程 [${lpparam.processName}]")
+
+                  XposedHelpers.findAndHookMethod(
+                      Activity::class.java,
+                      "onResume",
+                      object : XC_MethodHook() {
+                          override fun afterHookedMethod(param: MethodHookParam) {
+                              val activity = param.thisObject as Activity
+                              currentActivityRef = WeakReference(activity)
+                              startScan()
+                          }
+                      }
+                  )
+
+                  XposedHelpers.findAndHookMethod(
+                      Activity::class.java,
+                      "onPause",
+                      object : XC_MethodHook() {
+                          override fun afterHookedMethod(param: MethodHookParam) {
+                              val activity = param.thisObject as Activity
+                              if (currentActivityRef?.get() == activity) {
+                                  stopScan()
+                              }
+                          }
+                      }
+                  )
+              }
+
+              private val scanRunnable = object : Runnable {
+                  override fun run() {
+                      if (!isScanning) return
+                      val activity = currentActivityRef?.get()
+                      if (activity != null) {
+                          refreshConfigCache(activity)
+                          if (!cachedSwitchEnabled) {
+                              mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+                              return
+                          }
+                      }
+                      try {
+                          scanAllWindows()
+                      } catch (t: Throwable) {
+                          XposedBridge.log("LunaAutoClick 扫描异常: ${t.message}")
+                      }
+                      mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+                  }
+              }
+
+              private fun refreshConfigCache(context: Context) {
+                  val now = SystemClock.uptimeMillis()
+                  if (now - lastSwitchCheckTime < 1000L) return
+                  lastSwitchCheckTime = now
+                  try {
+                      context.contentResolver.query(CONFIG_URI, null, null, null, null)?.use { cursor ->
+                          if (cursor.moveToFirst()) {
+                              cachedSwitchEnabled = cursor.getInt(0) == 1
+                          }
+                      }
+                  } catch (_: Throwable) {
+                  }
+              }
+
+              private fun startScan() {
+                  if (isScanning) return
+                  isScanning = true
+                  mainHandler.removeCallbacks(scanRunnable)
+                  mainHandler.postDelayed(scanRunnable, 500L)
+              }
+
+              private fun stopScan() {
+                  isScanning = false
+                  mainHandler.removeCallbacks(scanRunnable)
+              }
+
+              private fun scanAllWindows() {
+                  val wmGlobalClass = XposedHelpers.findClass("android.view.WindowManagerGlobal", null)
+                  val wmGlobalInstance = XposedHelpers.callStaticMethod(wmGlobalClass, "getInstance")
+                  @Suppress("UNCHECKED_CAST")
+                  val views = XposedHelpers.getObjectField(wmGlobalInstance, "mViews") as? List<View>
+
+                  if (!views.isNullOrEmpty()) {
+                      for (i in views.indices.reversed()) {
+                          val rootView = views[i]
+                          if (rootView.visibility == View.VISIBLE) {
+                              if (processRootView(rootView)) return
+                          }
+                      }
+                  } else {
+                      val decorView = currentActivityRef?.get()?.window?.decorView
+                      if (decorView != null) {
+                          processRootView(decorView)
+                      }
+                  }
+              }
+
+              private fun scaleScreenCoordinate(context: Context, rawX: Float, rawY: Float): Pair<Float, Float> {
+                  val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  val size = Point()
+                  @Suppress("DEPRECATION")
+                  wm.defaultDisplay.getRealSize(size)
+                  val w = if (size.x > 0) size.x.toFloat() else BASE_WIDTH
+                  val h = if (size.y > 0) size.y.toFloat() else BASE_HEIGHT
+                  if (w in 1200f..1300f && h in 2700f..2860f) {
+                      return rawX to rawY
+                  }
+                  return (rawX / BASE_WIDTH * w) to (rawY / BASE_HEIGHT * h)
+              }
+
+              private fun dispatchGlobalScreenTap(rootView: View, screenX: Float, screenY: Float) {
+                  val loc = IntArray(2)
+                  rootView.getLocationOnScreen(loc)
+                  val localX = screenX - loc[0]
+                  val localY = screenY - loc[1]
+                  if (localX < 0 || localY < 0 || localX > rootView.width || localY > rootView.height) return
+
+                  val downTime = SystemClock.uptimeMillis()
+                  val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0)
+                  val upEvent = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, localX, localY, 0)
+                  rootView.dispatchTouchEvent(downEvent)
+                  rootView.dispatchTouchEvent(upEvent)
+                  downEvent.recycle()
+                  upEvent.recycle()
+              }
+
+              private fun scheduleNextRoundTapAfterClose() {
+                  if (pendingNextRoundClick) return
+                  pendingNextRoundClick = true
+                  mainHandler.postDelayed({
+                      pendingNextRoundClick = false
+                      val activity = currentActivityRef?.get() ?: return@postDelayed
+                      if (!isScanning || !cachedSwitchEnabled) return@postDelayed
+                      val decorView = activity.window?.decorView ?: return@postDelayed
+                      val (nx, ny) = scaleScreenCoordinate(activity, COORD_NEXT_X, COORD_NEXT_Y)
+                      XposedBridge.log("LunaAutoClick: 退出领取成功页，点击下一轮入口坐标 ($nx, $ny)")
+                      dispatchGlobalScreenTap(decorView, nx, ny)
+                  }, NEXT_STEP_DELAY_MS)
+              }
+
+              private fun processRootView(rootView: View): Boolean {
+                  val successView = findViewWithKeyword(rootView, listOf(CLOSE_TRIGGER_KEYWORD))
+                  if (successView != null) {
+                      val anchorRect = Rect()
+                      successView.getGlobalVisibleRect(anchorRect)
+
+                      val closeView = findNearbyCloseView(rootView, successView, anchorRect)
+                      if (closeView != null) {
+                          val target = findClickableParent(closeView) ?: closeView
+                          if (canClick(target)) {
+                              XposedBridge.log("LunaAutoClick: 检测到「领取成功」，点击旁边独立关闭按钮")
+                              performRealClick(target, null)
+                              scheduleNextRoundTapAfterClose()
+                              return true
+                          }
+                      }
+
+                      val now = SystemClock.uptimeMillis()
+                      if (now - lastCloseCoordClickTime >= CLICK_COOLDOWN_MS) {
+                          lastCloseCoordClickTime = now
+                          val (sx, sy) = scaleScreenCoordinate(rootView.context, COORD_CLOSE_X, COORD_CLOSE_Y)
+                          XposedBridge.log("LunaAutoClick: 检测到「领取成功」，派发精确坐标 ($sx, $sy)")
+                          dispatchGlobalScreenTap(rootView, sx, sy)
+                          scheduleNextRoundTapAfterClose()
+                      }
+                      return true
+                  }
+
+                  val directView = findViewWithKeyword(rootView, DIRECT_KEYWORDS)
+                  if (directView != null) {
+                      val clickableTarget = findClickableParent(directView)
+                      if (clickableTarget != null && canClick(clickableTarget)) {
+                          val label = (directView as? TextView)?.text ?: ""
+                          XposedBridge.log("LunaAutoClick: 匹配关键词 [$label]，执行点击")
+                          performRealClick(clickableTarget, null)
+                          return true
+                      }
+                  }
+
+                  return false
+              }
+
+              private fun findViewWithKeyword(view: View, keywords: List<String>): View? {
+                  if (view.visibility != View.VISIBLE || !view.isShown) return null
+
+                  if (view is TextView) {
+                      val text = view.text?.toString()?.trim() ?: ""
+                      val desc = view.contentDescription?.toString()?.trim() ?: ""
+                      val combined = "$text $desc"
+                      if (keywords.any { combined.contains(it) }) {
+                          return view
+                      }
+                  }
+
+                  if (view is ViewGroup) {
+                      for (i in 0 until view.childCount) {
+                          val found = findViewWithKeyword(view.getChildAt(i), keywords)
+                          if (found != null) return found
+                      }
+                  }
+                  return null
+              }
+
+              private fun findNearbyCloseView(root: View, anchorView: View, anchorRect: Rect): View? {
+                  val candidates = ArrayList<Pair<View, Double>>()
+                  collectCloseViewCandidates(root, anchorView, anchorRect, candidates)
+                  if (candidates.isEmpty()) return null
+                  candidates.sortBy { it.second }
+                  return candidates.first().first
+              }
+
+              private fun collectCloseViewCandidates(
+                  view: View,
+                  anchorView: View,
+                  anchorRect: Rect,
+                  out: MutableList<Pair<View, Double>>
+              ) {
+                  if (view.visibility != View.VISIBLE || !view.isShown) return
+
+                  if (view !== anchorView) {
+                      val rect = Rect()
+                      if (view.getGlobalVisibleRect(rect)) {
+                          val text = (view as? TextView)?.text?.toString()?.trim() ?: ""
+                          val desc = view.contentDescription?.toString()?.trim() ?: ""
+                          val idName = try {
+                              if (view.id != View.NO_ID) view.resources.getResourceEntryName(view.id).lowercase() else ""
+                          } catch (_: Throwable) {
+                              ""
+                          }
+
+                          val isCloseText = text in listOf("×", "✕", "✖", "X", "x", "关闭") ||
+                              desc.contains("关闭") || desc.equals("close", ignoreCase = true) ||
+                              desc in listOf("×", "✕", "X", "x")
+                          val isCloseId = idName.contains("close") || idName.contains("dismiss") || idName.contains("cancel")
+                          val isSmallIcon = view is ImageView &&
+                              (view.isClickable || (view.parent as? View)?.isClickable == true) &&
+                              rect.width() in 16..140 && rect.height() in 16..140
+
+                          if (isCloseText || isCloseId || isSmallIcon) {
+                              val dist = hypot(
+                                  (rect.centerX() - anchorRect.centerX()).toDouble(),
+                                  (rect.centerY() - anchorRect.centerY()).toDouble()
+                              )
+                              if (dist < 350.0) {
+                                  out.add(view to dist)
+                              }
+                          }
+                      }
+                  }
+
+                  if (view is ViewGroup) {
+                      for (i in 0 until view.childCount) {
+                          collectCloseViewCandidates(view.getChildAt(i), anchorView, anchorRect, out)
+                      }
+                  }
+              }
+
+              private fun findClickableParent(view: View): View? {
+                  var current: View? = view
+                  var depth = 0
+                  while (current != null && depth < 6) {
+                      if (current.isClickable && current.isEnabled) {
+                          return current
+                      }
+                      current = current.parent as? View
+                      depth++
+                  }
+                  return view
+              }
+
+              private fun canClick(view: View): Boolean {
+                  val now = SystemClock.uptimeMillis()
+                  val hash = System.identityHashCode(view)
+                  val lastTime = clickedHistory[hash] ?: 0L
+                  if (now - lastTime < CLICK_COOLDOWN_MS) {
+                      return false
+                  }
+                  clickedHistory[hash] = now
+                  if (clickedHistory.size > 50) {
+                      clickedHistory.entries.removeIf { now - it.value > 10000L }
+                  }
+                  return true
+              }
+
+              private fun performRealClick(view: View, customXY: Pair<Float, Float>?) {
+                  val downTime = SystemClock.uptimeMillis()
+                  val x = customXY?.first ?: (view.width / 2f)
+                  val y = customXY?.second ?: (view.height / 2f)
+
+                  val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+                  val upEvent = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, x, y, 0)
+                  val handledDown = view.dispatchTouchEvent(downEvent)
+                  val handledUp = view.dispatchTouchEvent(upEvent)
+                  downEvent.recycle()
+                  upEvent.recycle()
+
+                  if (!handledDown && !handledUp) {
+                      view.performClick()
+                  }
               }
           }
           EOF
