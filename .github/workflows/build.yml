@@ -83,8 +83,8 @@ jobs:
                   applicationId = "com.example.lunaautoclick"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 8
-                  versionName = "1.7"
+                  versionCode = 9
+                  versionName = "1.8"
               }
 
               buildTypes {
@@ -169,7 +169,7 @@ jobs:
                       android:value="true" />
                   <meta-data
                       android:name="xposeddescription"
-                      android:value="汽水音乐自动点击（悬浮球开关+精准点击）：免费听、免费领、领取奖励、领取成功(1143,214)" />
+                      android:value="汽水音乐自动点击（悬浮球开关+状态机闭环）：免费听/领 -> 领取成功(1143,214) -> (1151,1530)循环" />
                   <meta-data
                       android:name="xposedminversion"
                       android:value="82" />
@@ -207,7 +207,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">LunaAutoClick</string>
-              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动识别节点并在「领取成功」时精确点击 (1143,214)</string>
+              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动识别节点并在「领取成功」关闭 (1143,214) 后自动点击 (1151,1530) 开启下一轮</string>
           </resources>
           EOF
 
@@ -571,14 +571,14 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "LunaAutoClick 汽水音乐自动点击 v1.7"
+                      text = "LunaAutoClick 汽水音乐自动点击 v1.8"
                       textSize = 20f
                       setTypeface(null, Typeface.BOLD)
                       setTextColor(Color.parseColor("#111111"))
                   }
 
                   val subTitle = TextView(this).apply {
-                      text = "目标包名：com.luna.music（仅前台生效）\n• 自动点击文字：免费听、免费领、领取奖励\n• 检测到「领取成功」：精准点击 (1143, 214) 关闭弹窗"
+                      text = "闭环流程（仅 com.luna.music 前台生效）：\n1. 识别文字：免费听、免费领、领取奖励\n2. 识别「领取成功」-> 点击 (1143, 214) 退出\n3. 退出后延迟 1.1s 自动点击 (1151, 1530) -> 开启下一轮"
                       textSize = 14f
                       setTextColor(Color.parseColor("#555555"))
                       setPadding(0, 16, 0, 32)
@@ -657,7 +657,7 @@ jobs:
                   }
 
                   val tipView = TextView(this).apply {
-                      text = "说明：已移除无脑轮询兜底点击（避免误触），仅在识别到「免费听 / 免费领 / 领取奖励」时点击对应按钮，识别到「领取成功」时精确点击 (1143, 214) 关闭。"
+                      text = "触发说明：(1151, 1530) 仅在「领取成功」退出后自动触发一次，不会在普通页面乱点。"
                       textSize = 13f
                       setTextColor(Color.parseColor("#666666"))
                       setPadding(0, 32, 0, 0)
@@ -785,11 +785,14 @@ jobs:
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
                   private const val SCAN_INTERVAL_MS = 1000L
                   private const val CLICK_COOLDOWN_MS = 2200L
+                  private const val NEXT_STEP_DELAY_MS = 1100L
 
                   private const val BASE_WIDTH = 1264f
                   private const val BASE_HEIGHT = 2780f
                   private const val COORD_CLOSE_X = 1143f
                   private const val COORD_CLOSE_Y = 214f
+                  private const val COORD_NEXT_X = 1151f
+                  private const val COORD_NEXT_Y = 1530f
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -797,6 +800,7 @@ jobs:
               private var isScanning = false
               private val clickedBoundsHistory = HashMap<String, Long>()
               private var lastCloseCoordClickTime = 0L
+              private var pendingNextRoundClick = false
 
               private val scanRunnable = object : Runnable {
                   override fun run() {
@@ -888,6 +892,18 @@ jobs:
                   return (rawX / BASE_WIDTH * w) to (rawY / BASE_HEIGHT * h)
               }
 
+              private fun scheduleNextRoundTapAfterClose() {
+                  if (pendingNextRoundClick) return
+                  pendingNextRoundClick = true
+                  mainHandler.postDelayed({
+                      pendingNextRoundClick = false
+                      if (!isForeground || !ConfigProvider.isEnabled(this)) return@postDelayed
+                      val (nx, ny) = scaleCoordinate(COORD_NEXT_X, COORD_NEXT_Y)
+                      Log.i(TAG, "退出领取成功页，点击下一轮入口坐标: ($nx, $ny)")
+                      dispatchTapGesture(nx, ny)
+                  }, NEXT_STEP_DELAY_MS)
+              }
+
               private fun processRootNode(root: AccessibilityNodeInfo): Boolean {
                   val successNode = findNodeWithKeyword(root, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successNode != null) {
@@ -904,6 +920,7 @@ jobs:
                               if (!clickNodeOrParent(closeBtn)) {
                                   dispatchTapGesture(closeRect.centerX().toFloat(), closeRect.centerY().toFloat())
                               }
+                              scheduleNextRoundTapAfterClose()
                           }
                           closeBtn.recycle()
                           return true
@@ -915,6 +932,7 @@ jobs:
                           val (cx, cy) = scaleCoordinate(COORD_CLOSE_X, COORD_CLOSE_Y)
                           Log.i(TAG, "无障碍检测到「领取成功」，直接点击精确×坐标: ($cx, $cy)")
                           dispatchTapGesture(cx, cy)
+                          scheduleNextRoundTapAfterClose()
                       }
                       return true
                   }
@@ -1095,11 +1113,14 @@ jobs:
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
                   private const val SCAN_INTERVAL_MS = 1000L
                   private const val CLICK_COOLDOWN_MS = 2200L
+                  private const val NEXT_STEP_DELAY_MS = 1100L
 
                   private const val BASE_WIDTH = 1264f
                   private const val BASE_HEIGHT = 2780f
                   private const val COORD_CLOSE_X = 1143f
                   private const val COORD_CLOSE_Y = 214f
+                  private const val COORD_NEXT_X = 1151f
+                  private const val COORD_NEXT_Y = 1530f
               }
 
               private val mainHandler = Handler(Looper.getMainLooper())
@@ -1107,6 +1128,7 @@ jobs:
               private var isScanning = false
               private val clickedHistory = HashMap<Int, Long>()
               private var lastCloseCoordClickTime = 0L
+              private var pendingNextRoundClick = false
               private var lastSwitchCheckTime = 0L
               private var cachedSwitchEnabled = true
 
@@ -1258,6 +1280,20 @@ jobs:
                   upEvent.recycle()
               }
 
+              private fun scheduleNextRoundTapAfterClose() {
+                  if (pendingNextRoundClick) return
+                  pendingNextRoundClick = true
+                  mainHandler.postDelayed({
+                      pendingNextRoundClick = false
+                      val activity = currentActivityRef?.get() ?: return@postDelayed
+                      if (!isScanning || !cachedSwitchEnabled) return@postDelayed
+                      val decorView = activity.window?.decorView ?: return@postDelayed
+                      val (nx, ny) = scaleScreenCoordinate(activity, COORD_NEXT_X, COORD_NEXT_Y)
+                      XposedBridge.log("LunaAutoClick: 退出领取成功页，点击下一轮入口坐标 ($nx, $ny)")
+                      dispatchGlobalScreenTap(decorView, nx, ny)
+                  }, NEXT_STEP_DELAY_MS)
+              }
+
               private fun processRootView(rootView: View): Boolean {
                   val successView = findViewWithKeyword(rootView, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successView != null) {
@@ -1270,6 +1306,7 @@ jobs:
                           if (canClick(target)) {
                               XposedBridge.log("LunaAutoClick: 检测到「领取成功」，点击旁边独立关闭按钮")
                               performRealClick(target, null)
+                              scheduleNextRoundTapAfterClose()
                               return true
                           }
                       }
@@ -1280,6 +1317,7 @@ jobs:
                           val (sx, sy) = scaleScreenCoordinate(rootView.context, COORD_CLOSE_X, COORD_CLOSE_Y)
                           XposedBridge.log("LunaAutoClick: 检测到「领取成功」，派发精确坐标 ($sx, $sy)")
                           dispatchGlobalScreenTap(rootView, sx, sy)
+                          scheduleNextRoundTapAfterClose()
                       }
                       return true
                   }
