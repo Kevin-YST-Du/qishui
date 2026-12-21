@@ -1,0 +1,711 @@
+name: Build LunaAutoClick APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.4'
+
+      - name: Generate Android Project Files
+        run: |
+          mkdir -p gradle/wrapper
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/java/com/example/lunaautoclick
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "LunaAutoClick"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.4-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.lunaautoclick"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.lunaautoclick"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 3
+                  versionName = "1.2"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              compileOnly("de.robv.android.xposed:api:82")
+          }
+          EOF
+
+          cat << 'EOF' > app/proguard-rules.pro
+          -keep class com.example.lunaautoclick.HookEntry { *; }
+          -keep class com.example.lunaautoclick.AutoClickAccessibilityService { *; }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:label="LunaAutoClick"
+                  android:supportsRtl="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".AutoClickAccessibilityService"
+                      android:exported="true"
+                      android:label="汽水音乐自动点击"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+                  <meta-data
+                      android:name="xposedmodule"
+                      android:value="true" />
+                  <meta-data
+                      android:name="xposeddescription"
+                      android:value="汽水音乐自动点击（支持 Xposed / 无障碍双模式）：免费听、领取奖励、领取成功" />
+                  <meta-data
+                      android:name="xposedminversion"
+                      android:value="82" />
+                  <meta-data
+                      android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
+              </application>
+
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/arrays.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.luna.music</item>
+              </string-array>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_desc"
+              android:notificationTimeout="200"
+              android:packageNames="com.luna.music" />
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">LunaAutoClick</string>
+              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台时自动识别并点击：免费听、领取奖励、领取成功</string>
+          </resources>
+          EOF
+
+          echo "com.example.lunaautoclick.HookEntry" > app/src/main/assets/xposed_init
+
+          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/MainActivity.kt
+          package com.example.lunaautoclick
+
+          import android.accessibilityservice.AccessibilityServiceInfo
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.accessibility.AccessibilityManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+
+              private lateinit var xposedStatusView: TextView
+              private lateinit var a11yStatusView: TextView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(56, 80, 56, 56)
+                      setBackgroundColor(Color.parseColor("#F5F6F8"))
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "LunaAutoClick 双模自动点击"
+                      textSize = 20f
+                      setTypeface(null, Typeface.BOLD)
+                      setTextColor(Color.parseColor("#111111"))
+                  }
+
+                  val subTitle = TextView(this).apply {
+                      text = "目标应用：com.luna.music（仅前台生效）\n监控关键词：免费听、领取奖励、领取成功"
+                      textSize = 14f
+                      setTextColor(Color.parseColor("#555555"))
+                      setPadding(0, 20, 0, 48)
+                  }
+
+                  xposedStatusView = TextView(this).apply {
+                      textSize = 15f
+                      setPadding(36, 36, 36, 36)
+                      setBackgroundColor(Color.WHITE)
+                  }
+
+                  a11yStatusView = TextView(this).apply {
+                      textSize = 15f
+                      setPadding(36, 36, 36, 36)
+                      setBackgroundColor(Color.WHITE)
+                  }
+
+                  val spacer = TextView(this).apply { height = 24 }
+
+                  val btnOpenA11y = Button(this).apply {
+                      text = "前往开启无障碍服务（免 Root 模式）"
+                      textSize = 15f
+                      setAllCaps(false)
+                      setOnClickListener {
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                      }
+                  }
+
+                  val tipView = TextView(this).apply {
+                      text = "运行策略说明：\n1. 已在 LSPosed 中启用本模块时，注入模式自动接管，无障碍模式会自动避让（防止重复点击）。\n2. 未激活 Xposed 或在未 Root 设备上，开启无障碍服务即可直接使用。"
+                      textSize = 13f
+                      setTextColor(Color.parseColor("#666666"))
+                      setPadding(0, 48, 0, 0)
+                      gravity = Gravity.START
+                  }
+
+                  root.addView(title)
+                  root.addView(subTitle)
+                  root.addView(xposedStatusView)
+                  root.addView(spacer)
+                  root.addView(a11yStatusView)
+                  root.addView(TextView(this).apply { height = 40 })
+                  root.addView(btnOpenA11y)
+                  root.addView(tipView)
+
+                  setContentView(root)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refreshStatus()
+              }
+
+              private fun refreshStatus() {
+                  val xposedActive = isXposedActive()
+                  val a11yActive = isAccessibilityEnabled()
+
+                  xposedStatusView.text = if (xposedActive) {
+                      "Xposed 模块状态：已激活（优先使用 Hook 注入）"
+                  } else {
+                      "Xposed 模块状态：未激活（如已 Root 请在 LSPosed 勾选）"
+                  }
+                  xposedStatusView.setTextColor(
+                      if (xposedActive) Color.parseColor("#1B873F") else Color.parseColor("#666666")
+                  )
+
+                  a11yStatusView.text = if (a11yActive) {
+                      "无障碍服务状态：已开启" + if (xposedActive) "（Xposed 已激活，当前自动待命）" else "（正在运行）"
+                  } else {
+                      "无障碍服务状态：未开启"
+                  }
+                  a11yStatusView.setTextColor(
+                      if (a11yActive) Color.parseColor("#1B873F") else Color.parseColor("#C93B2B")
+                  )
+              }
+
+              private fun isXposedActive(): Boolean = false
+
+              private fun isAccessibilityEnabled(): Boolean {
+                  val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+                  val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                  return enabledServices.any {
+                      it.resolveInfo?.serviceInfo?.packageName == packageName &&
+                          it.resolveInfo?.serviceInfo?.name == AutoClickAccessibilityService::class.java.name
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/AutoClickAccessibilityService.kt
+          package com.example.lunaautoclick
+
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.graphics.Path
+          import android.graphics.Rect
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.util.Log
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+
+          class AutoClickAccessibilityService : AccessibilityService() {
+
+              companion object {
+                  private const val TAG = "LunaA11yClick"
+                  private const val TARGET_PKG = "com.luna.music"
+                  private val KEYWORDS = listOf("免费听", "领取奖励", "领取成功")
+                  private const val SCAN_INTERVAL_MS = 1500L
+                  private const val CLICK_COOLDOWN_MS = 3000L
+              }
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var isForeground = false
+              private var isScanning = false
+              private val clickedBoundsHistory = HashMap<String, Long>()
+
+              private val scanRunnable = object : Runnable {
+                  override fun run() {
+                      if (!isScanning || !isForeground) return
+                      try {
+                          scanWindows()
+                      } catch (t: Throwable) {
+                          Log.e(TAG, "扫描异常: ${t.message}")
+                      }
+                      mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+                  }
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  Log.i(TAG, "无障碍服务已连接")
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  val pkg = event?.packageName?.toString() ?: return
+                  if (pkg == TARGET_PKG) {
+                      if (!isForeground) {
+                          isForeground = true
+                          startScan()
+                      }
+                  } else {
+                      if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                          pkg != "com.android.systemui"
+                      ) {
+                          isForeground = false
+                          stopScan()
+                      }
+                  }
+              }
+
+              private fun startScan() {
+                  if (isScanning) return
+                  isScanning = true
+                  mainHandler.removeCallbacks(scanRunnable)
+                  mainHandler.postDelayed(scanRunnable, 800L)
+              }
+
+              private fun stopScan() {
+                  isScanning = false
+                  mainHandler.removeCallbacks(scanRunnable)
+              }
+
+              private fun scanWindows() {
+                  val windowList = windows
+                  if (!windowList.isNullOrEmpty()) {
+                      for (window in windowList) {
+                          val root = window.root ?: continue
+                          if (root.packageName?.toString() != TARGET_PKG) continue
+                          if (traverseAndClick(root)) {
+                              root.recycle()
+                              return
+                          }
+                          root.recycle()
+                      }
+                  }
+
+                  val activeRoot = rootInActiveWindow ?: return
+                  if (activeRoot.packageName?.toString() == TARGET_PKG) {
+                      traverseAndClick(activeRoot)
+                  }
+                  activeRoot.recycle()
+              }
+
+              private fun traverseAndClick(node: AccessibilityNodeInfo?): Boolean {
+                  if (node == null || !node.isVisibleToUser) return false
+
+                  val text = node.text?.toString()?.trim() ?: ""
+                  val desc = node.contentDescription?.toString()?.trim() ?: ""
+                  val combined = "$text $desc"
+
+                  if (KEYWORDS.any { combined.contains(it) }) {
+                      val rect = Rect()
+                      node.getBoundsInScreen(rect)
+                      if (!rect.isEmpty && canClick(rect)) {
+                          Log.i(TAG, "无障碍匹配关键词 [$text]，执行点击: $rect")
+                          if (!clickNodeOrParent(node)) {
+                              dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
+                          }
+                          return true
+                      }
+                  }
+
+                  for (i in 0 until node.childCount) {
+                      val child = node.getChild(i) ?: continue
+                      val clicked = traverseAndClick(child)
+                      child.recycle()
+                      if (clicked) return true
+                  }
+                  return false
+              }
+
+              private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+                  var current: AccessibilityNodeInfo? = node
+                  var depth = 0
+                  while (current != null && depth < 6) {
+                      if (current.isClickable && current.isEnabled) {
+                          val result = current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                          if (current !== node) current.recycle()
+                          return result
+                      }
+                      val parent = current.parent
+                      if (current !== node) current.recycle()
+                      current = parent
+                      depth++
+                  }
+                  current?.recycle()
+                  return false
+              }
+
+              private fun dispatchTapGesture(x: Float, y: Float) {
+                  if (x <= 0f || y <= 0f) return
+                  val path = Path().apply { moveTo(x, y) }
+                  val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+                  val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                  dispatchGesture(gesture, null, null)
+              }
+
+              private fun canClick(rect: Rect): Boolean {
+                  val now = SystemClock.uptimeMillis()
+                  val key = "${rect.left}_${rect.top}_${rect.right}_${rect.bottom}"
+                  val last = clickedBoundsHistory[key] ?: 0L
+                  if (now - last < CLICK_COOLDOWN_MS) return false
+                  clickedBoundsHistory[key] = now
+                  if (clickedBoundsHistory.size > 50) {
+                      clickedBoundsHistory.entries.removeIf { now - it.value > 10000L }
+                  }
+                  return true
+              }
+
+              override fun onInterrupt() {
+                  stopScan()
+              }
+
+              override fun onDestroy() {
+                  stopScan()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/lunaautoclick/HookEntry.kt
+          package com.example.lunaautoclick
+
+          import android.accessibilityservice.AccessibilityService
+          import android.app.Activity
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.TextView
+          import de.robv.android.xposed.IXposedHookLoadPackage
+          import de.robv.android.xposed.XC_MethodHook
+          import de.robv.android.xposed.XC_MethodReplacement
+          import de.robv.android.xposed.XposedBridge
+          import de.robv.android.xposed.XposedHelpers
+          import de.robv.android.xposed.callbacks.XC_LoadPackage
+          import java.lang.ref.WeakReference
+
+          class HookEntry : IXposedHookLoadPackage {
+
+              companion object {
+                  private const val SELF_PKG = "com.example.lunaautoclick"
+                  private const val TARGET_PKG = "com.luna.music"
+                  private val KEYWORDS = listOf("免费听", "领取奖励", "领取成功")
+                  private const val SCAN_INTERVAL_MS = 1500L
+                  private const val CLICK_COOLDOWN_MS = 3000L
+              }
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var currentActivityRef: WeakReference<Activity>? = null
+              private var isScanning = false
+              private val clickedHistory = HashMap<Int, Long>()
+
+              override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+                  if (lpparam.packageName == SELF_PKG) {
+                      XposedHelpers.findAndHookMethod(
+                          "$SELF_PKG.MainActivity",
+                          lpparam.classLoader,
+                          "isXposedActive",
+                          XC_MethodReplacement.returnConstant(true)
+                      )
+                      XposedHelpers.findAndHookMethod(
+                          "$SELF_PKG.AutoClickAccessibilityService",
+                          lpparam.classLoader,
+                          "onServiceConnected",
+                          object : XC_MethodHook() {
+                              override fun afterHookedMethod(param: MethodHookParam) {
+                                  XposedBridge.log("LunaAutoClick: 检测到 Xposed 已激活，自动关闭冗余的无障碍服务")
+                                  (param.thisObject as? AccessibilityService)?.disableSelf()
+                              }
+                          }
+                      )
+                      return
+                  }
+
+                  if (lpparam.packageName != TARGET_PKG) return
+
+                  XposedBridge.log("LunaAutoClick: 已通过 Xposed 注入 $TARGET_PKG")
+
+                  XposedHelpers.findAndHookMethod(
+                      Activity::class.java,
+                      "onResume",
+                      object : XC_MethodHook() {
+                          override fun afterHookedMethod(param: MethodHookParam) {
+                              val activity = param.thisObject as Activity
+                              currentActivityRef = WeakReference(activity)
+                              startScan()
+                          }
+                      }
+                  )
+
+                  XposedHelpers.findAndHookMethod(
+                      Activity::class.java,
+                      "onPause",
+                      object : XC_MethodHook() {
+                          override fun afterHookedMethod(param: MethodHookParam) {
+                              val activity = param.thisObject as Activity
+                              if (currentActivityRef?.get() == activity) {
+                                  stopScan()
+                              }
+                          }
+                      }
+                  )
+              }
+
+              private val scanRunnable = object : Runnable {
+                  override fun run() {
+                      if (!isScanning) return
+                      try {
+                          scanAllWindows()
+                      } catch (t: Throwable) {
+                          XposedBridge.log("LunaAutoClick 扫描异常: ${t.message}")
+                      }
+                      mainHandler.postDelayed(this, SCAN_INTERVAL_MS)
+                  }
+              }
+
+              private fun startScan() {
+                  if (isScanning) return
+                  isScanning = true
+                  mainHandler.removeCallbacks(scanRunnable)
+                  mainHandler.postDelayed(scanRunnable, 1000L)
+              }
+
+              private fun stopScan() {
+                  isScanning = false
+                  mainHandler.removeCallbacks(scanRunnable)
+              }
+
+              private fun scanAllWindows() {
+                  val wmGlobalClass = XposedHelpers.findClass("android.view.WindowManagerGlobal", null)
+                  val wmGlobalInstance = XposedHelpers.callStaticMethod(wmGlobalClass, "getInstance")
+                  @Suppress("UNCHECKED_CAST")
+                  val views = XposedHelpers.getObjectField(wmGlobalInstance, "mViews") as? List<View>
+
+                  if (!views.isNullOrEmpty()) {
+                      for (i in views.indices.reversed()) {
+                          val rootView = views[i]
+                          if (rootView.visibility == View.VISIBLE && traverseAndClick(rootView)) {
+                              return
+                          }
+                      }
+                  } else {
+                      val decorView = currentActivityRef?.get()?.window?.decorView ?: return
+                      traverseAndClick(decorView)
+                  }
+              }
+
+              private fun traverseAndClick(view: View): Boolean {
+                  if (view.visibility != View.VISIBLE || !view.isShown) return false
+
+                  if (view is TextView) {
+                      val text = view.text?.toString()?.trim() ?: ""
+                      val contentDesc = view.contentDescription?.toString()?.trim() ?: ""
+                      val combined = "$text $contentDesc"
+
+                      if (KEYWORDS.any { combined.contains(it) }) {
+                          val clickableTarget = findClickableParent(view)
+                          if (clickableTarget != null && canClick(clickableTarget)) {
+                              XposedBridge.log("LunaAutoClick: Xposed 匹配到关键词 [$text]，执行点击")
+                              performRealClick(clickableTarget)
+                              return true
+                          }
+                      }
+                  }
+
+                  if (view is ViewGroup) {
+                      for (i in 0 until view.childCount) {
+                          if (traverseAndClick(view.getChildAt(i))) {
+                              return true
+                          }
+                      }
+                  }
+                  return false
+              }
+
+              private fun findClickableParent(view: View): View? {
+                  var current: View? = view
+                  var depth = 0
+                  while (current != null && depth < 6) {
+                      if (current.isClickable && current.isEnabled) {
+                          return current
+                      }
+                      current = current.parent as? View
+                      depth++
+                  }
+                  return view
+              }
+
+              private fun canClick(view: View): Boolean {
+                  val now = SystemClock.uptimeMillis()
+                  val hash = System.identityHashCode(view)
+                  val lastTime = clickedHistory[hash] ?: 0L
+                  if (now - lastTime < CLICK_COOLDOWN_MS) {
+                      return false
+                  }
+                  clickedHistory[hash] = now
+                  if (clickedHistory.size > 50) {
+                      clickedHistory.entries.removeIf { now - it.value > 10000L }
+                  }
+                  return true
+              }
+
+              private fun performRealClick(view: View) {
+                  if (!view.performClick()) {
+                      val downTime = SystemClock.uptimeMillis()
+                      val x = view.width / 2f
+                      val y = view.height / 2f
+
+                      val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+                      val upEvent = MotionEvent.obtain(downTime, downTime + 50, MotionEvent.ACTION_UP, x, y, 0)
+
+                      view.dispatchTouchEvent(downEvent)
+                      view.dispatchTouchEvent(upEvent)
+
+                      downEvent.recycle()
+                      upEvent.recycle()
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Release APK
+        run: gradle assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LunaAutoClick-release
+          path: app/build/outputs/apk/release/*.apk
