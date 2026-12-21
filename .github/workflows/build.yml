@@ -83,8 +83,8 @@ jobs:
                   applicationId = "com.example.lunaautoclick"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 9
-                  versionName = "1.8"
+                  versionCode = 10
+                  versionName = "1.9"
               }
 
               buildTypes {
@@ -169,7 +169,7 @@ jobs:
                       android:value="true" />
                   <meta-data
                       android:name="xposeddescription"
-                      android:value="汽水音乐自动点击（悬浮球开关+状态机闭环）：免费听/领 -> 领取成功(1143,214) -> (1151,1530)循环" />
+                      android:value="汽水音乐自动点击（悬浮球开关+双保险触发）：识别「去看视频」或领取成功退出后自动点击(1151,1530)" />
                   <meta-data
                       android:name="xposedminversion"
                       android:value="82" />
@@ -207,7 +207,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">LunaAutoClick</string>
-              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，自动识别节点并在「领取成功」关闭 (1143,214) 后自动点击 (1151,1530) 开启下一轮</string>
+              <string name="accessibility_desc">仅在汽水音乐（com.luna.music）位于前台且悬浮开关开启时，识别「去看视频」或「领取成功」退出后自动点击 (1151,1530)</string>
           </resources>
           EOF
 
@@ -571,14 +571,14 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "LunaAutoClick 汽水音乐自动点击 v1.8"
+                      text = "LunaAutoClick 汽水音乐自动点击 v1.9"
                       textSize = 20f
                       setTypeface(null, Typeface.BOLD)
                       setTextColor(Color.parseColor("#111111"))
                   }
 
                   val subTitle = TextView(this).apply {
-                      text = "闭环流程（仅 com.luna.music 前台生效）：\n1. 识别文字：免费听、免费领、领取奖励\n2. 识别「领取成功」-> 点击 (1143, 214) 退出\n3. 退出后延迟 1.1s 自动点击 (1151, 1530) -> 开启下一轮"
+                      text = "闭环双保险流程（仅 com.luna.music 前台生效）：\n1. 识别文字并点击：免费听、免费领、领取奖励\n2. 识别「领取成功」-> 点击 (1143, 214) 退出\n3. 退出后 1.1s 自动点 (1151, 1530)，且读到「去看视频」时直接点 (1151, 1530)（不点文字）"
                       textSize = 14f
                       setTextColor(Color.parseColor("#555555"))
                       setPadding(0, 16, 0, 32)
@@ -657,7 +657,7 @@ jobs:
                   }
 
                   val tipView = TextView(this).apply {
-                      text = "触发说明：(1151, 1530) 仅在「领取成功」退出后自动触发一次，不会在普通页面乱点。"
+                      text = "触发说明：当屏幕出现「去看视频」关键词，或刚执行完「领取成功」退出动作时，均会直接点击精确坐标 (1151, 1530) 进入下一轮。"
                       textSize = 13f
                       setTextColor(Color.parseColor("#666666"))
                       setPadding(0, 32, 0, 0)
@@ -783,6 +783,7 @@ jobs:
                   private const val TARGET_PKG = "com.luna.music"
                   private val DIRECT_KEYWORDS = listOf("免费听", "免费领", "领取奖励")
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
+                  private const val POINTER_TRIGGER_KEYWORD = "去看视频"
                   private const val SCAN_INTERVAL_MS = 1000L
                   private const val CLICK_COOLDOWN_MS = 2200L
                   private const val NEXT_STEP_DELAY_MS = 1100L
@@ -800,6 +801,7 @@ jobs:
               private var isScanning = false
               private val clickedBoundsHistory = HashMap<String, Long>()
               private var lastCloseCoordClickTime = 0L
+              private var lastNextCoordClickTime = 0L
               private var pendingNextRoundClick = false
 
               private val scanRunnable = object : Runnable {
@@ -892,19 +894,27 @@ jobs:
                   return (rawX / BASE_WIDTH * w) to (rawY / BASE_HEIGHT * h)
               }
 
+              private fun tapNextCoordIfAllowed(reason: String) {
+                  val now = SystemClock.uptimeMillis()
+                  if (now - lastNextCoordClickTime < CLICK_COOLDOWN_MS) return
+                  lastNextCoordClickTime = now
+                  val (nx, ny) = scaleCoordinate(COORD_NEXT_X, COORD_NEXT_Y)
+                  Log.i(TAG, "$reason -> 点击坐标: ($nx, $ny)")
+                  dispatchTapGesture(nx, ny)
+              }
+
               private fun scheduleNextRoundTapAfterClose() {
                   if (pendingNextRoundClick) return
                   pendingNextRoundClick = true
                   mainHandler.postDelayed({
                       pendingNextRoundClick = false
                       if (!isForeground || !ConfigProvider.isEnabled(this)) return@postDelayed
-                      val (nx, ny) = scaleCoordinate(COORD_NEXT_X, COORD_NEXT_Y)
-                      Log.i(TAG, "退出领取成功页，点击下一轮入口坐标: ($nx, $ny)")
-                      dispatchTapGesture(nx, ny)
+                      tapNextCoordIfAllowed("第2步「领取成功」退出完成")
                   }, NEXT_STEP_DELAY_MS)
               }
 
               private fun processRootNode(root: AccessibilityNodeInfo): Boolean {
+                  // 第2步：检测到「领取成功」，点击关闭/退出坐标 (1143, 214)，并串联执行 (1151, 1530)
                   val successNode = findNodeWithKeyword(root, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successNode != null) {
                       val successRect = Rect()
@@ -937,6 +947,7 @@ jobs:
                       return true
                   }
 
+                  // 第1步：直接文字点击（「免费听」「免费领」「领取奖励」）
                   val directNode = findNodeWithKeyword(root, DIRECT_KEYWORDS)
                   if (directNode != null) {
                       val rect = Rect()
@@ -948,6 +959,14 @@ jobs:
                           }
                       }
                       directNode.recycle()
+                      return true
+                  }
+
+                  // 第3步：读取屏幕关键词「去看视频」，不点击该文字本身，而是直接点击 (1151, 1530) 指针
+                  val watchVideoNode = findNodeWithKeyword(root, listOf(POINTER_TRIGGER_KEYWORD))
+                  if (watchVideoNode != null) {
+                      watchVideoNode.recycle()
+                      tapNextCoordIfAllowed("识别到「去看视频」关键词（不点关键词，直接点指针）")
                       return true
                   }
 
@@ -1111,6 +1130,7 @@ jobs:
                   private val CONFIG_URI: Uri = Uri.parse("content://$SELF_PKG.config/state")
                   private val DIRECT_KEYWORDS = listOf("免费听", "免费领", "领取奖励")
                   private const val CLOSE_TRIGGER_KEYWORD = "领取成功"
+                  private const val POINTER_TRIGGER_KEYWORD = "去看视频"
                   private const val SCAN_INTERVAL_MS = 1000L
                   private const val CLICK_COOLDOWN_MS = 2200L
                   private const val NEXT_STEP_DELAY_MS = 1100L
@@ -1128,6 +1148,7 @@ jobs:
               private var isScanning = false
               private val clickedHistory = HashMap<Int, Long>()
               private var lastCloseCoordClickTime = 0L
+              private var lastNextCoordClickTime = 0L
               private var pendingNextRoundClick = false
               private var lastSwitchCheckTime = 0L
               private var cachedSwitchEnabled = true
@@ -1280,6 +1301,15 @@ jobs:
                   upEvent.recycle()
               }
 
+              private fun tapNextCoordIfAllowed(rootView: View, reason: String) {
+                  val now = SystemClock.uptimeMillis()
+                  if (now - lastNextCoordClickTime < CLICK_COOLDOWN_MS) return
+                  lastNextCoordClickTime = now
+                  val (nx, ny) = scaleScreenCoordinate(rootView.context, COORD_NEXT_X, COORD_NEXT_Y)
+                  XposedBridge.log("LunaAutoClick: $reason -> 派发坐标 ($nx, $ny)")
+                  dispatchGlobalScreenTap(rootView, nx, ny)
+              }
+
               private fun scheduleNextRoundTapAfterClose() {
                   if (pendingNextRoundClick) return
                   pendingNextRoundClick = true
@@ -1288,13 +1318,12 @@ jobs:
                       val activity = currentActivityRef?.get() ?: return@postDelayed
                       if (!isScanning || !cachedSwitchEnabled) return@postDelayed
                       val decorView = activity.window?.decorView ?: return@postDelayed
-                      val (nx, ny) = scaleScreenCoordinate(activity, COORD_NEXT_X, COORD_NEXT_Y)
-                      XposedBridge.log("LunaAutoClick: 退出领取成功页，点击下一轮入口坐标 ($nx, $ny)")
-                      dispatchGlobalScreenTap(decorView, nx, ny)
+                      tapNextCoordIfAllowed(decorView, "第2步「领取成功」退出完成")
                   }, NEXT_STEP_DELAY_MS)
               }
 
               private fun processRootView(rootView: View): Boolean {
+                  // 第2步：检测到「领取成功」，点击关闭/退出坐标 (1143, 214)，并串联执行 (1151, 1530)
                   val successView = findViewWithKeyword(rootView, listOf(CLOSE_TRIGGER_KEYWORD))
                   if (successView != null) {
                       val anchorRect = Rect()
@@ -1322,6 +1351,7 @@ jobs:
                       return true
                   }
 
+                  // 第1步：直接文字点击（「免费听」「免费领」「领取奖励」）
                   val directView = findViewWithKeyword(rootView, DIRECT_KEYWORDS)
                   if (directView != null) {
                       val clickableTarget = findClickableParent(directView)
@@ -1331,6 +1361,13 @@ jobs:
                           performRealClick(clickableTarget, null)
                           return true
                       }
+                  }
+
+                  // 第3步：读取屏幕关键词「去看视频」，不点击该文字本身，而是直接点击 (1151, 1530) 指针
+                  val watchVideoView = findViewWithKeyword(rootView, listOf(POINTER_TRIGGER_KEYWORD))
+                  if (watchVideoView != null) {
+                      tapNextCoordIfAllowed(rootView, "识别到「去看视频」关键词（不点关键词，直接点指针）")
+                      return true
                   }
 
                   return false
